@@ -157,30 +157,31 @@ class ChessEnv(adversarial.AdversarialEnv):
         return move
 
     @staticmethod
-    @lru_cache(maxsize=4672)
     def move_to_action(move):
+        """Index of a move in the flat (64, 73) action space, as a Python int."""
         from_square = move.from_square
         to_square = move.to_square
-        promotion = (0 if move.promotion is None else move.promotion)
+        promotion = move.promotion
 
-        from_file = chess.square_file(from_square)
-        to_file   = chess.square_file(to_square)
+        if promotion is None or promotion == chess.QUEEN:
+            return from_square * 73 + to_square
 
-        if promotion == 0 or promotion == chess.QUEEN:
-            action = (from_square, to_square)
-            return np.ravel_multi_index(action, (64, 73))
-        else:
-            d = to_file - from_file + 1 # in {0, 1, 2}
-            p = promotion - 2 # in {0, 1, 2}
-            pd = np.ravel_multi_index((p, d), (3, 3))
-            action = (from_square, 64 + pd) 
-            return np.ravel_multi_index(action, (64, 73))
+        # Underpromotions use the last 9 slots of the from-square's row
+        d = chess.square_file(to_square) - chess.square_file(from_square) + 1 # in {0, 1, 2}
+        p = promotion - 2 # in {0, 1, 2}
+        return from_square * 73 + 64 + p * 3 + d
 
     @staticmethod
     def get_piece_configuration(board):
         piece_map = np.zeros(64, dtype=np.int8)
 
-        for square, piece in board.piece_map().items():
-            piece_map[square] = piece.piece_type * (2 * piece.color - 1)
+        # Read the board's bitboards directly, which avoids building a Piece object per square
+        white = board.occupied_co[chess.WHITE]
+        piece_bitboards = (board.pawns, board.knights, board.bishops, board.rooks, board.queens, board.kings)
+        for piece_type, bitboard in enumerate(piece_bitboards, 1):
+            for square in chess.scan_forward(bitboard & white):
+                piece_map[square] = piece_type
+            for square in chess.scan_forward(bitboard & ~white):
+                piece_map[square] = -piece_type
 
         return piece_map.reshape((8, 8))
