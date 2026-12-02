@@ -1,7 +1,7 @@
-from functools import lru_cache
 import gym
 from gym import spaces
 from . import adversarial
+from .chess_encoding import get_encoding
 
 import chess
 import chess.svg
@@ -15,26 +15,33 @@ import pygame
 
 
 class ChessActionSpace(adversarial.AdversarialActionSpace):
-    def __init__(self, board):
+    def __init__(self, board, encoding="az4672"):
         self.board = board
+        self.encoding = get_encoding(encoding)
 
     @property
     def legal_actions(self):
-        return [ChessEnv.move_to_action(move) for move in self.board.legal_moves]
+        return self.encoding.legal_actions(self.board)
     
     @property
     def action_space_size(self):
-        return 64 * 73
+        return self.encoding.num_actions
 
 
 class ChessEnv(adversarial.AdversarialEnv):
-    """Chess Environment"""
+    """Chess Environment
+
+    `encoding` selects how positions and moves are presented to a model: "az4672" (the original
+    4672 actions on real board squares) or "lc0" (1858 actions, board always seen from the side
+    to move). See chess_encoding.py.
+    """
     metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 4}
 
-    def __init__(self, render_mode=None, render_size=512, claim_draw=True, **kwargs):
+    def __init__(self, render_mode=None, render_size=512, claim_draw=True, encoding="az4672", **kwargs):
         self.board = chess.Board(chess960=False)
+        self.encoding = get_encoding(encoding)
 
-        self.action_space = ChessActionSpace(self.board)
+        self.action_space = ChessActionSpace(self.board, self.encoding)
         self.observation_space = spaces.Tuple(spaces=(
             spaces.Box(low=-6, high=6, shape=(8, 8), dtype=np.int8),
             spaces.Box(low=np.array([False]),
@@ -67,15 +74,12 @@ class ChessEnv(adversarial.AdversarialEnv):
 
     def set_string_representation(self, board_string):
         self.board = chess.Board(board_string)
-        self.action_space = ChessActionSpace(self.board)
+        self.action_space = ChessActionSpace(self.board, self.encoding)
         return self._get_canonical_observation()
 
     def _get_canonical_observation(self):
-        state = (self.get_piece_configuration(self.board))
-        player = self.current_player
-
-        canonical_representation = -state if player == chess.BLACK else state
-        return canonical_representation, np.array([player], dtype=bool)
+        canonical_representation = self.encoding.observation(self.board)
+        return canonical_representation, np.array([self.current_player], dtype=bool)
 
     def _get_info(self):
         info = {
@@ -123,8 +127,7 @@ class ChessEnv(adversarial.AdversarialEnv):
 
     def set_board_state(self, canonicial_state):
         canonicial_representation, player = canonicial_state
-        state = -canonicial_representation[::-1, ::-
-                                           1] if player == chess.BLACK else canonicial_representation
+        state = self.encoding.board_array(np.asarray(canonicial_representation), bool(player))
 
         piece_map = {}
         for square, piece in enumerate(state.flatten()):
@@ -135,30 +138,16 @@ class ChessEnv(adversarial.AdversarialEnv):
 
         self.board.set_piece_map(piece_map)
 
-    @lru_cache(maxsize=4672)
     def action_to_move(self, action):
-        unraveled_action = np.unravel_index(action, (64, 73))
-        from_square = unraveled_action[0]
-
-        if unraveled_action[1] < 64:
-            to_square = unraveled_action[1]
-            move = self.board.find_move(from_square, to_square)
-        else:
-            pd = unraveled_action[1] - 64
-            unraveled_pd = np.unravel_index(pd, (3, 3))
-            promotion = unraveled_pd[0] + 2
-
-            from_file = chess.square_file(from_square)
-            to_file = unraveled_pd[1] - 1 + from_file
-            from_rank = chess.square_rank(from_square)
-            to_rank = 0 if 1 == from_rank else 7
-            to_square = chess.square(to_file, to_rank)
-            move = self.board.find_move(from_square, to_square, promotion=promotion)
+        """The legal move an action index stands for in the current position."""
+        move = self.encoding.action_to_move(self.board, action)
+        if move not in self.board.legal_moves:
+            raise chess.IllegalMoveError(f"action {action} ({move.uci()}) is not legal in {self.board.fen()}")
         return move
 
     @staticmethod
     def move_to_action(move):
-        """Index of a move in the flat (64, 73) action space, as a Python int."""
+        """Index of a move in the flat (64, 73) action space ("az4672" encoding), as a Python int."""
         from_square = move.from_square
         to_square = move.to_square
         promotion = move.promotion
