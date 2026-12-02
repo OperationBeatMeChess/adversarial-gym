@@ -11,7 +11,8 @@ move again. Two are provided:
 
   "lc0"     Leela Chess Zero's 1858-move policy. Everything is seen from the side to move:
             for black the ranks are mirrored, so the mover's pawns always advance up the
-            array and promote on the last rank.
+            array and promote on the last rank. The observation also marks rooks that can
+            still castle and a pawn that can be captured en passant.
 
 Use `get_encoding(name)` and call the methods on the class it returns.
 """
@@ -22,6 +23,10 @@ import numpy as np
 from .lc0_moves import IDX_TO_MOVE
 
 _MIRROR = 56  # square ^ 56 mirrors the rank and keeps the file (a1 <-> a8)
+
+# Extra piece codes in the "lc0" observation, next to the piece types 1-6
+CASTLING_ROOK = 7     # a rook that can still castle: 7 for the side to move, -7 for the opponent
+EN_PASSANT_PAWN = 8   # an opponent pawn that can be captured en passant right now: always -8
 
 
 def _piece_array(board, mirror_ranks):
@@ -47,6 +52,8 @@ class ActionEncoding:
 
     name = None
     num_actions = None
+    observation_low = None   # smallest and largest value an observation can hold
+    observation_high = None
 
     @staticmethod
     def observation(board):
@@ -83,6 +90,8 @@ class AZ4672(ActionEncoding):
 
     name = "az4672"
     num_actions = 64 * 73
+    observation_low = -6
+    observation_high = 6
 
     @staticmethod
     def observation(board):
@@ -143,18 +152,40 @@ class Lc0(ActionEncoding):
     The table has no separate entry for knight promotions: the plain move (e.g. "a7a8") stands
     for the knight promotion when a pawn makes it, and queen, rook and bishop promotions have
     their own entries. Turning an index back into a move therefore needs the board.
+
+    The observation carries the two things piece placement alone cannot show. A rook that can
+    still castle is CASTLING_ROOK instead of 4 (negative for the opponent's), and an opponent
+    pawn that can be captured en passant on this move is -EN_PASSANT_PAWN instead of -1.
     """
 
     name = "lc0"
     num_actions = len(IDX_TO_MOVE)
+    observation_low = -EN_PASSANT_PAWN
+    observation_high = CASTLING_ROOK
 
     @staticmethod
     def observation(board):
-        return _piece_array(board, mirror_ranks=True)
+        array = _piece_array(board, mirror_ranks=True)
+        flat = array.reshape(64)   # a view: writes go to `array`
+        flip = 0 if board.turn else _MIRROR
+
+        mine = board.occupied_co[board.turn]
+        for square in chess.scan_forward(board.clean_castling_rights()):
+            flat[square ^ flip] = CASTLING_ROOK if mine & chess.BB_SQUARES[square] else -CASTLING_ROOK
+
+        if board.ep_square is not None and board.has_legal_en_passant():
+            # The pawn that just advanced two squares stands one rank past the en passant square
+            pawn_square = board.ep_square - 8 if board.turn else board.ep_square + 8
+            flat[pawn_square ^ flip] = -EN_PASSANT_PAWN
+        return array
 
     @staticmethod
     def board_array(observation, turn):
-        return observation if turn else -observation[::-1]
+        array = np.array(observation, dtype=np.int8)
+        array[array == CASTLING_ROOK] = chess.ROOK
+        array[array == -CASTLING_ROOK] = -chess.ROOK
+        array[array == -EN_PASSANT_PAWN] = -chess.PAWN
+        return array if turn else -array[::-1]
 
     @staticmethod
     def move_to_action(board, move):

@@ -9,7 +9,7 @@ import chess
 import numpy as np
 import pytest
 
-from adversarial_gym.chess_encoding import AZ4672, ENCODINGS, Lc0, get_encoding
+from adversarial_gym.chess_encoding import AZ4672, CASTLING_ROOK, ENCODINGS, EN_PASSANT_PAWN, Lc0, get_encoding
 from adversarial_gym.chess_env import ChessEnv
 from adversarial_gym.lc0_moves import IDX_TO_MOVE, MOVE_TO_IDX
 
@@ -126,7 +126,7 @@ def test_lc0_sees_every_position_from_the_side_to_move():
 
 def test_lc0_observation_orientation():
     board = chess.Board()
-    back_rank = [4, 2, 3, 5, 6, 3, 2, 4]
+    back_rank = [7, 2, 3, 5, 6, 3, 2, 7]  # both rooks can still castle
     for _ in range(2):  # white to move, then black to move
         observation = Lc0.observation(board)
         assert observation.dtype == np.int8 and observation.shape == (8, 8)
@@ -137,6 +137,51 @@ def test_lc0_observation_orientation():
     board.push_uci("e2e4")  # black to move: white's e-pawn is now on the mover's 5th rank
     observation = Lc0.observation(board)
     assert observation[4, 4] == -1 and observation[6, 4] == 0 and observation[1].tolist() == [1] * 8
+
+
+def test_lc0_observation_marks_castling_rooks():
+    board = chess.Board()
+    for uci in ("g1f3", "g8f6", "h1g1", "h8g8", "g1h1", "g8h8"):  # both h-rooks leave and come back
+        board.push_uci(uci)
+    for _ in range(2):
+        observation = Lc0.observation(board)
+        assert observation[0, 0] == CASTLING_ROOK and observation[0, 7] == chess.ROOK
+        assert observation[7, 0] == -CASTLING_ROOK and observation[7, 7] == -chess.ROOK
+        board.push_uci("a2a3" if board.turn else "a7a6")
+
+    board = chess.Board()
+    for uci in ("e2e3", "e7e6", "e1e2", "e8e7", "e2e1", "e7e8"):  # both kings leave and come back
+        board.push_uci(uci)
+    assert not np.isin(np.abs(Lc0.observation(board)), CASTLING_ROOK).any()
+
+    board = chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w Kq - 0 1")  # mixed rights
+    observation = Lc0.observation(board)
+    assert observation[0].tolist() == [4, 0, 0, 0, 6, 0, 0, 7] and observation[7].tolist() == [-7, 0, 0, 0, -6, 0, 0, -4]
+
+
+def test_lc0_observation_marks_the_en_passant_pawn():
+    white = chess.Board("rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3")   # exd6 is possible
+    black = chess.Board("rnbqkbnr/ppp1pppp/8/8/3pP3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 3")   # dxe3 is possible
+    assert white.has_legal_en_passant() and black.has_legal_en_passant()
+    for board, column in ((white, 3), (black, 4)):
+        observation = Lc0.observation(board)
+        assert observation[4, column] == -EN_PASSANT_PAWN, "the pawn stands on the mover's 5th rank"
+        assert (observation == -EN_PASSANT_PAWN).sum() == 1
+
+    board = chess.Board()
+    board.push_uci("e2e4")  # a double push, but no black pawn can capture it
+    assert board.ep_square is not None and not (Lc0.observation(board) == -EN_PASSANT_PAWN).any()
+
+    for board in random_positions(games=15, seed=3):
+        marked = int((Lc0.observation(board) == -EN_PASSANT_PAWN).sum())
+        assert marked == int(any(board.is_en_passant(move) for move in board.legal_moves))
+
+
+def test_only_lc0_observations_use_the_extra_codes():
+    for board in random_positions(games=5):
+        az, lc0 = AZ4672.observation(board), Lc0.observation(board)
+        assert AZ4672.observation_low <= az.min() and az.max() <= AZ4672.observation_high == 6
+        assert Lc0.observation_low <= lc0.min() and lc0.max() <= Lc0.observation_high
 
 
 def test_az4672_matches_the_original_helpers():

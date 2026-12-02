@@ -43,7 +43,7 @@ class ChessEnv(adversarial.AdversarialEnv):
 
         self.action_space = ChessActionSpace(self.board, self.encoding)
         self.observation_space = spaces.Tuple(spaces=(
-            spaces.Box(low=-6, high=6, shape=(8, 8), dtype=np.int8),
+            spaces.Box(low=self.encoding.observation_low, high=self.encoding.observation_high, shape=(8, 8), dtype=np.int8),
             spaces.Box(low=np.array([False]),
                        high=np.array([True]), dtype=bool)
         ))
