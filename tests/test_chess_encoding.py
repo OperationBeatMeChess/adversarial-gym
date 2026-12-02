@@ -265,3 +265,56 @@ def test_env_set_board_state_undoes_the_observation(name):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------- lc0 castling: one index, king onto its rook
+
+CASTLING_FEN = "r3k2r/pppq1ppp/2n2n2/3pp3/3PP3/2N2N2/PPPQ1PPP/R3K2R {} KQkq - 0 1"
+
+
+@pytest.mark.parametrize("turn", ["w", "b"])
+def test_lc0_castling_is_king_onto_rook(turn):
+    board = chess.Board(CASTLING_FEN.format(turn))
+    rank = "1" if turn == "w" else "8"
+    for spelled, rook_square in ((f"e{rank}g{rank}", "h"), (f"e{rank}c{rank}", "a")):
+        move = chess.Move.from_uci(spelled)
+        assert board.is_castling(move)
+        action = Lc0.move_to_action(board, move)
+        # In the table the move is written from the mover's side, so always on rank 1
+        assert action == MOVE_TO_IDX[chess.Move.from_uci(f"e1{rook_square}1")]
+        assert action in Lc0.legal_actions(board)
+        assert Lc0.action_to_move(board, action) == move
+
+
+@pytest.mark.parametrize("turn", ["w", "b"])
+def test_lc0_castling_index_is_the_same_on_a_chess960_board(turn):
+    standard = chess.Board(CASTLING_FEN.format(turn))
+    fischer = chess.Board(CASTLING_FEN.format(turn), chess960=True)
+    assert sorted(Lc0.legal_actions(standard)) == sorted(Lc0.legal_actions(fischer))
+    assert len(set(Lc0.legal_actions(standard))) == standard.legal_moves.count()
+    for board in (standard, fischer):
+        for move in board.legal_moves:
+            assert Lc0.action_to_move(board, Lc0.move_to_action(board, move)) == move
+    # the same action is spelled the way each board expects
+    castle = next(m for m in standard.legal_moves if standard.is_kingside_castling(m))
+    action = Lc0.move_to_action(standard, castle)
+    assert fischer.is_kingside_castling(Lc0.action_to_move(fischer, action))
+    assert Lc0.action_to_move(fischer, action) != castle
+
+
+def test_lc0_castling_rule_does_not_touch_other_moves():
+    # A queen going e1-h1 uses the same table entry as castling, and stays a queen move
+    board = chess.Board("4k3/8/8/8/8/8/8/K3Q3 w - - 0 1")
+    move = chess.Move.from_uci("e1h1")
+    assert Lc0.action_to_move(board, Lc0.move_to_action(board, move)) == move
+    # A king stepping one square is unchanged, also next to its own rook
+    board = chess.Board("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1")
+    for move in board.legal_moves:
+        assert Lc0.action_to_move(board, Lc0.move_to_action(board, move)) == move
+    assert len(set(Lc0.legal_actions(board))) == board.legal_moves.count()
+
+
+def test_az4672_castling_is_unchanged():
+    """The original encoding keeps the board's own spelling, which existing models were trained on."""
+    board = chess.Board(CASTLING_FEN.format("w"))
+    assert AZ4672.move_to_action(board, chess.Move.from_uci("e1g1")) == chess.E1 * 73 + chess.G1

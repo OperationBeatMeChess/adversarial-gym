@@ -12,7 +12,8 @@ move again. Two are provided:
   "lc0"     Leela Chess Zero's 1858-move policy. Everything is seen from the side to move:
             for black the ranks are mirrored, so the mover's pawns always advance up the
             array and promote on the last rank. The observation also marks rooks that can
-            still castle and a pawn that can be captured en passant.
+            still castle and a pawn that can be captured en passant. Castling is always
+            indexed as the king moving onto its own rook, in standard and Chess960 games alike.
 
 Use `get_encoding(name)` and call the methods on the class it returns.
 """
@@ -153,6 +154,11 @@ class Lc0(ActionEncoding):
     for the knight promotion when a pawn makes it, and queen, rook and bishop promotions have
     their own entries. Turning an index back into a move therefore needs the board.
 
+    Castling is indexed as the king moving onto the rook it castles with ("e1h1", "e1a1"), which
+    is Lc0's own convention. python-chess writes it that way only for Chess960 boards and as a
+    two-square king move ("e1g1") otherwise, so both spellings map to the one index, and an
+    index is turned back into the spelling the board uses.
+
     The observation carries the two things piece placement alone cannot show. A rook that can
     still castle is CASTLING_ROOK instead of 4 (negative for the opponent's), and an opponent
     pawn that can be captured en passant on this move is -EN_PASSANT_PAWN instead of -1.
@@ -190,7 +196,11 @@ class Lc0(ActionEncoding):
     @staticmethod
     def move_to_action(board, move):
         flip = 0 if board.turn else _MIRROR
-        key = (move.from_square ^ flip) * 64 + (move.to_square ^ flip)
+        from_square, to_square = move.from_square, move.to_square
+        if not board.chess960 and to_square - from_square in (2, -2) and from_square == board.king(board.turn):
+            # Standard castling, written as a two-square king move: use the rook's corner square
+            to_square = from_square + 3 if to_square > from_square else from_square - 4
+        key = (from_square ^ flip) * 64 + (to_square ^ flip)
         promotion = move.promotion
 
         if promotion is None or promotion == chess.KNIGHT:
@@ -208,17 +218,27 @@ class Lc0(ActionEncoding):
         to_square = move.to_square ^ flip
         promotion = move.promotion
 
-        if promotion is None and board.piece_type_at(from_square) == chess.PAWN and chess.square_rank(to_square) in (0, 7):
-            promotion = chess.KNIGHT
+        if promotion is None:
+            piece_type = board.piece_type_at(from_square)
+            if piece_type == chess.PAWN and chess.square_rank(to_square) in (0, 7):
+                promotion = chess.KNIGHT
+            elif (piece_type == chess.KING and not board.chess960 and to_square - from_square in (3, -4)
+                  and board.rooks & board.occupied_co[board.turn] & chess.BB_SQUARES[to_square]):
+                # King onto its own corner rook is castling; a standard board spells it as a two-square king move
+                to_square = from_square + 2 if to_square > from_square else from_square - 2
         return chess.Move(from_square, to_square, promotion)
 
     @staticmethod
     def legal_actions(board):
         # Same as the base class, inlined because this runs for every legal move of every training position
         flip = 0 if board.turn else _MIRROR
+        king = -1 if board.chess960 else board.king(board.turn)   # standard castling has to be re-spelled
         actions = []
         for move in board.legal_moves:
-            key = (move.from_square ^ flip) * 64 + (move.to_square ^ flip)
+            from_square, to_square = move.from_square, move.to_square
+            if from_square == king and to_square - from_square in (2, -2):
+                to_square = from_square + 3 if to_square > from_square else from_square - 4
+            key = (from_square ^ flip) * 64 + (to_square ^ flip)
             promotion = move.promotion
             if promotion is None or promotion == chess.KNIGHT:
                 actions.append(_LC0_PLAIN[key])

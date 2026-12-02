@@ -253,6 +253,8 @@ assert len(IDX_TO_MOVE) == 1858, f"Expected 1858, got {len(IDX_TO_MOVE)}"
 #   - "e7e8q", "e7e8r" and "e7e8b" are the queen, rook and bishop promotions.
 #   - Moves are written from the side to move's point of view, so black's moves have to be
 #     rank-mirrored before they are looked up.
+#   - Castling is the king moving onto its own rook: "e1h1" and "e1a1". The Lc0 encoding maps
+#     python-chess's two-square spelling ("e1g1") to it.
 #
 # Use the Lc0 encoding in chess_encoding.py to go between moves and indices. A 4672-space
 # index cannot be converted to an lc0 index without the board: one 4672 index covers both a
